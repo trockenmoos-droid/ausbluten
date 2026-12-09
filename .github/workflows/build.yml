@@ -1,0 +1,101 @@
+name: Build AUSBLUTEN
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest, artefact: AUSBLUTEN-Windows-x64 }
+          - { name: macOS,   os: macos-26,       artefact: AUSBLUTEN-macOS-Universal }
+          - { name: Linux,   os: ubuntu-24.04,   artefact: AUSBLUTEN-Linux-x64 }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev \
+            libxcomposite-dev libxext-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev ninja-build xvfb
+
+      - name: Configure
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" == "Linux" ]; then GEN="-G Ninja"; else GEN=""; fi
+          cmake -B build $GEN -DCMAKE_BUILD_TYPE=Release -DAUSBLUTEN_BUILD_TESTS=ON
+
+      - name: Build
+        shell: bash
+        run: |
+          TARGETS="--target Ausbluten_VST3 --target Ausbluten_Standalone --target AusblutenHostCheck"
+          if [ "$RUNNER_OS" == "macOS" ]; then TARGETS="$TARGETS --target Ausbluten_AU"; fi
+          if [ "$RUNNER_OS" == "Linux" ]; then TARGETS="$TARGETS --target AusblutenTests"; fi
+          cmake --build build --config Release $TARGETS --parallel 4
+
+      - name: Test
+        shell: bash
+        run: |
+          ART="build/Ausbluten_artefacts/Release"
+          HC=$(find build -type f \( -name "AusblutenHostCheck" -o -name "AusblutenHostCheck.exe" \) | head -1)
+          if [ "$RUNNER_OS" == "Linux" ]; then
+            xvfb-run -a "$HC" "$ART/VST3/AUSBLUTEN.vst3"
+            T=$(find build -type f -name "AusblutenTests" | head -1)
+            xvfb-run -a "$T" test-out
+          elif [ "$RUNNER_OS" == "macOS" ]; then
+            codesign --force --deep -s - "$ART/VST3/AUSBLUTEN.vst3"
+            "$HC" "$ART/VST3/AUSBLUTEN.vst3"
+          else
+            "$HC" "$ART/VST3/AUSBLUTEN.vst3"
+          fi
+
+      - name: Package
+        shell: bash
+        run: |
+          OUT="dist/${{ matrix.artefact }}"
+          mkdir -p "$OUT"
+          ART="build/Ausbluten_artefacts/Release"
+          cp -R "$ART/VST3/AUSBLUTEN.vst3" "$OUT/"
+          if [ "$RUNNER_OS" == "macOS" ]; then
+            cp -R "$ART/AU/AUSBLUTEN.component" "$OUT/"
+            cp -R "$ART/Standalone/AUSBLUTEN.app" "$OUT/"
+            # ad-hoc signature so Apple Silicon hosts will load the bundles
+            codesign --force --deep -s - "$OUT/AUSBLUTEN.vst3" "$OUT/AUSBLUTEN.component" "$OUT/AUSBLUTEN.app"
+          elif [ "$RUNNER_OS" == "Windows" ]; then
+            cp "$ART/Standalone/AUSBLUTEN.exe" "$OUT/"
+          else
+            cp "$ART/Standalone/AUSBLUTEN" "$OUT/"
+          fi
+          cp README.md "$OUT/"
+          cp docs/HANDBUCH.md "$OUT/"
+          cd dist && cmake -E tar cf "${{ matrix.artefact }}.zip" --format=zip "${{ matrix.artefact }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artefact }}
+          path: dist/${{ matrix.artefact }}.zip
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist }
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/**/*.zip
+          generate_release_notes: true
