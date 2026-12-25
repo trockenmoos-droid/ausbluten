@@ -24,12 +24,15 @@ int main (int argc, char** argv)
     std::cout << "parameters: " << inst->getParameters().size() << "  programs: " << inst->getNumPrograms() << "\n";
     juce::AudioBuffer<float> buf (2, 512);
     float peak = 0;
-    for (int b = 0; b < 400; ++b)
+    // Play in (roughly) real time like a DAW does: the simulation runs on its own thread,
+    // and on a slow CI machine it must get the chance to keep up with the audio blocks.
+    for (int b = 0; b < 600; ++b)
     {
         juce::MidiBuffer m;
         if (b == 0) for (int n : { 48, 55, 60 }) m.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
         inst->processBlock (buf, m);
         peak = juce::jmax (peak, buf.getMagnitude (0, 512));
+        juce::Thread::sleep (10);   // 512 samples at 48 kHz ~ 10.7 ms
     }
     juce::MemoryBlock st; inst->getStateInformation (st);
     inst->setStateInformation (st.getData(), (int) st.getSize());
